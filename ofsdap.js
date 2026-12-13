@@ -47,7 +47,9 @@ function acharOfs(args) {
     if (!pasta) continue;
     try {
       if (fs.statSync(path.join(pasta, "ofs")).isFile()) return path.join(pasta, "ofs");
-    } catch {}
+    } catch {
+      // pasta do PATH sem `ofs` (ou inacessível) é normal: segue procurando
+    }
   }
   throw new Error("compilador ofs não encontrado (defina OFSDAP_OFS ou LAPIDA_OFS)");
 }
@@ -353,7 +355,9 @@ class FossilDig {
           resolve();
         });
       });
-    } catch {}
+    } catch {
+      // encerramento best-effort: se o processo já morreu, o estado abaixo basta
+    }
     this._aberto = false;
   }
 
@@ -361,7 +365,9 @@ class FossilDig {
     if (this._aberto) {
       try {
         this.proc.kill("SIGKILL");
-      } catch {}
+      } catch {
+        // kill em processo já encerrado: nada a fazer
+      }
       this._aberto = false;
     }
   }
@@ -400,9 +406,11 @@ function gravarExecucao(ofs, programa, args, stdinFile) {
       cwd: path.dirname(programa),
       stdio: ["ignore", "ignore", "pipe"],
     };
+    let fdEntrada = null;
     if (stdinFile) {
       try {
-        opts.stdio[0] = fs.openSync(stdinFile, "r");
+        fdEntrada = fs.openSync(stdinFile, "r");
+        opts.stdio[0] = fdEntrada;
       } catch (e) {
         fs.rmSync(dir, { recursive: true, force: true });
         reject(new Error(`não consegui abrir stdinFile: ${stdinFile}`));
@@ -410,7 +418,13 @@ function gravarExecucao(ofs, programa, args, stdinFile) {
       }
     }
 
-    const proc = spawn(ofs, linhaComando, opts);
+    // o filho já herdou o descritor no spawn; o pai não precisa mantê-lo
+    let proc;
+    try {
+      proc = spawn(ofs, linhaComando, opts);
+    } finally {
+      if (fdEntrada !== null) fs.closeSync(fdEntrada);
+    }
     let stderr = "";
     proc.stderr.setEncoding("utf8");
     proc.stderr.on("data", (d) => (stderr += d));
@@ -703,7 +717,9 @@ class Sessao {
     if (this.dirTemp) {
       try {
         fs.rmSync(this.dirTemp, { recursive: true, force: true });
-      } catch {}
+      } catch (e) {
+        logErro(`ofsdap: não consegui apagar temporário ${this.dirTemp}: ${e.message}`);
+      }
       this.dirTemp = null;
     }
     this.breakpoints = [];
@@ -713,6 +729,22 @@ class Sessao {
 // --------------------------------------------------------------- despacho
 
 const sessao = new Sessao();
+
+// shortcut: limpa só o temporário da sessão atual; gravação ainda em curso
+// (dirTemp ainda null) ou SIGKILL deixam lixo em os.tmpdir()
+function limparTemporario() {
+  if (!sessao.dirTemp) return;
+  try {
+    fs.rmSync(sessao.dirTemp, { recursive: true, force: true });
+  } catch (e) {
+    logErro(`ofsdap: não consegui apagar temporário ${sessao.dirTemp}: ${e.message}`);
+  }
+}
+process.on("exit", limparTemporario);
+// sem handler, SIGTERM/SIGINT matam o processo sem disparar 'exit'
+for (const sinal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
+  process.on(sinal, () => process.exit(0));
+}
 
 async function tratar(req) {
   if (req.type !== "request") return;
