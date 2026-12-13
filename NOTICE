@@ -1,0 +1,34 @@
+Ofsdap — adaptador do Debug Adapter Protocol para a linguagem OFS
+(Obsidian Fault Script)
+Copyright 2026 — projeto Ofsdap. Licença Apache-2.0 (texto em LICENSE).
+
+Este produto usa o nome "Ofsdap". "OFS" e "Obsidian Fault Script" são
+marcas do autor do projeto upstream (Samwns/Obsidian-Fault-Script; ver
+o aviso de marcas TRADEMARK.md do repositório upstream, release
+v3.0.13). O Ofsdap é um produto independente que EDITA e DEPURA
+código na linguagem OFS chamando as ferramentas do compilador que o
+usuário tem instaladas; não é parte do projeto upstream e não usa
+essas marcas como produto.
+
+Conteúdo de terceiros incluído neste repositório:
+
+1. O desenho da ponte DAP ↔ fossil segue a documentação pública do
+   upstream v3.0.13 (docs/TOOLS.md do upstream, seção
+   "Depurador (DAP) sobre o fossil", incluída sob Apache-2.0): launch
+   grava com `ofs fossil` numa pasta temporária e anda pela gravação
+   com `ofs fossil replay --dig`; next/stepOut por profundidade de
+   pilha; variáveis do quadro do topo via `estrato` (Array e monolith
+   lidos como um valor só). Nenhuma linha do adaptador upstream
+   (src/vscode-extension/src/dap/adapter.js) foi vista ou copiada —
+   ela não faz parte da documentação do upstream; a implementação aqui é independente e
+   validada contra o comportamento real do compilador 3.0.13.
+
+2. exemplos/fatorial.ofs — programa de exemplo próprio (vein
+   recursiva, laço e array), escrito para esta suíte; nenhum arquivo
+   do upstream foi copiado para este repositório.
+
+3. Nenhum código da biblioteca padrão (stdlib) do OFS foi copiado.
+
+O Ofsdap não envia dados do usuário para serviços externos: o
+adaptador roda na própria máquina, fala DAP por stdio com o editor e
+chama o binário ofs instalado pelo usuário.

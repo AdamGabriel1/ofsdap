@@ -1,0 +1,20 @@
+// Exemplo de programa para depurar com o Ofsdap: uma vein recursiva
+// (fatorial), um laço em main e um array — dá pilha profunda para
+// ver os quadros e variáveis de vários tipos.
+
+vein fatorial(n: stone) -> stone {
+    if (n <= 1) {
+        return 1;
+    }
+    return n * fatorial(n - 1);
+}
+
+core main() {
+    forge resultados = [fatorial(3), fatorial(4), fatorial(5)];
+
+    cycle (forge i = 0; i < 3; i++) {
+        echo("fatorial(" + (i + 3) + ") = " + resultados[i]);
+    }
+
+    echo("pronto");
+}

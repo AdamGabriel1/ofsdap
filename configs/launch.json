@@ -1,0 +1,34 @@
+{
+  // Exemplo de .vscode/launch.json para depurar OFS com o Ofsdap.
+  //
+  // 1. Coloque este arquivo em <seu-projeto>/.vscode/launch.json
+  //    (ou adicione a configuração "ofs" à sua launch.json existente).
+  // 2. Instale a extensão de depuração "adapter" (mockable) OU use
+  //    uma extensão que fala DAP por executável; o jeito universal em
+  //    VS Code é a extensão "Debug Adapter" — para o Ofsdap, o caminho
+  //    recomendado é a extensão Debugger for OFS/Ofsdap apontando o
+  //    comando para o adaptador:
+  //      command: node, args: [/caminho/do/ofsdap/ofsdap.js]
+  // 3. F5 com a configuração "Ofsdap: depurar arquivo atual".
+  //
+  // O adaptador também funciona em qualquer editor com suporte a DAP
+  // (Neovim: ver configs/nvim-dap.lua).
+
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "ofs",
+      "request": "launch",
+      "name": "Ofsdap: depurar arquivo atual",
+      "program": "${file}",
+      "stopOnEntry": true,
+
+      // Opcionais:
+      // "cwd": "${workspaceFolder}",   // base para caminhos relativos
+      // "args": ["--", "arg1", "arg2"], // argumentos ao programa (lidos com process.args())
+      // "stdinFile": "entrada.txt",    // entrada padrão da GRAVAÇÃO (ex.: para programas com etch)
+      // "ofsPath": "/usr/local/bin/ofs" // launcher do compilador (senão OFSDAP_OFS/LAPIDA_OFS/PATH)
+      // "stopOnEntry": false          // não parar no primeiro passo
+    }
+  ]
+}
