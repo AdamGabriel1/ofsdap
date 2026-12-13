@@ -74,6 +74,8 @@ function resposta(req, ok, body) {
     request_seq: req.seq,
     success: ok !== false,
     command: req.command,
+    // DAP lê a mensagem de erro no topo da resposta (body.message segue por compatibilidade)
+    ...(ok === false && body && body.message ? { message: body.message } : {}),
     ...(body === undefined ? {} : { body }),
   });
 }
@@ -127,6 +129,21 @@ const RE_LINHA_FONTE = /^ {2}(\d+) \| (.*)$/;
 const RE_FIM = /^fossil: fim do programa \(passo (\d+), codigo (-?\d+)\)$/;
 const RE_VARIAVEL = /^ {4}([^:]+): (.+?) = (.*)$/;
 const PROMPT = "(fossil) ";
+const RE_NOME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// condição de breakpoint: só `nome == literal` (inteiro, true/false ou "texto")
+const RE_CONDICAO = /^([A-Za-z_][A-Za-z0-9_]*) *== *(-?\d+|true|false|"[^"\\]*")$/;
+
+/** Condição de breakpoint -> {nome, literal}; null se não há condição. */
+function parseCondicao(texto) {
+  if (texto === undefined || texto === null || String(texto).trim() === "") return null;
+  const m = RE_CONDICAO.exec(String(texto).trim());
+  if (!m) {
+    throw new Error(
+      `condição não suportada: ${texto} (só 'nome == literal' com inteiro, true/false ou "texto"; ver LIMITES.md)`
+    );
+  }
+  return { nome: m[1], literal: m[2] };
+}
 
 /*
  * Uma sessão de `ofs fossil replay --dig` controlada por comandos.
@@ -328,6 +345,8 @@ class FossilDig {
     return resultado;
   }
 
+  /** ver <nome>: {nome, tipo, valor} ou null se o nome não existe neste passo.
+   *  Só leitura: não avança nem volta o replay. */
   async ver(nome) {
     const capturadas = [];
     const pronto = this._esperarPrompt();
@@ -335,10 +354,13 @@ class FossilDig {
     this.proc.stdin.write(`ver ${nome}\n`);
     await pronto;
     this._coletor = null;
-    const primeira = capturadas.join("").split("\n")[0].trim();
-    const m = /^([^:]+): (.+?) = (.*)$/.exec(primeira);
+    const linhas = capturadas.join("").replace(/\n+$/, "").split("\n");
+    // 1ª linha: "  nome: tipo = valor"; as seguintes são o valor multilinha
+    // (Array), com a mesma indentação que o estrato usa
+    const m = /^ *([^:]+): (.+?) = (.*)$/.exec(linhas[0]);
     if (!m) return null; // "'nome' nao existe neste ponto"
-    return { nome: m[1], tipo: m[2], valor: capturadas.join("").trim() };
+    const valor = [m[3], ...linhas.slice(1).map((l) => l.replace(/^ {4}/, "  "))].join("\n");
+    return { nome: m[1], tipo: m[2], valor };
   }
 
   async sai() {
@@ -506,6 +528,8 @@ class Sessao {
     const arquivo = args.source && args.source.path ? args.source.path : "";
     const nomeBase = path.basename(arquivo || "");
     const linhasFonte = this._linhasDoArquivo(arquivo);
+    // DAP: cada setBreakpoints substitui os pontos DESTE arquivo
+    this.breakpoints = this.breakpoints.filter((bp) => bp.arquivo !== nomeBase);
     const breakpoints = [];
     for (const bp of args.breakpoints || []) {
       const linha = bp.line;
@@ -522,7 +546,14 @@ class Sessao {
         });
         continue;
       }
-      this.breakpoints.push({ arquivo: nomeBase, linha });
+      let condicao;
+      try {
+        condicao = parseCondicao(bp.condition);
+      } catch (e) {
+        breakpoints.push({ id: this._idBp(), verified: false, line: linha, message: e.message });
+        continue;
+      }
+      this.breakpoints.push({ arquivo: nomeBase, linha, condicao });
       breakpoints.push({ id: this._idBp(), verified: true, line: linha });
     }
     return { breakpoints };
@@ -542,13 +573,18 @@ class Sessao {
     }
   }
 
-  /** O passo atual casa com algum breakpoint? (nome-base + linha) */
-  _bateBreakpoint() {
+  /** O passo atual casa com algum breakpoint? (nome-base + linha + condição) */
+  async _bateBreakpoint() {
     if (!this.dig) return false;
     const nome = path.basename(this.dig.estado.arquivo);
-    return this.breakpoints.some(
-      (bp) => bp.arquivo === nome && bp.linha === this.dig.estado.linha
-    );
+    const linha = this.dig.estado.linha;
+    for (const bp of this.breakpoints) {
+      if (bp.arquivo !== nome || bp.linha !== linha) continue;
+      if (!bp.condicao) return true;
+      const v = await this.dig.ver(bp.condicao.nome);
+      if (v !== null && v.valor === bp.condicao.literal) return true;
+    }
+    return false;
   }
 
   // ------------------------------------------------------------- passos
@@ -576,7 +612,7 @@ class Sessao {
         this._terminar();
         return;
       }
-      if (this._bateBreakpoint()) {
+      if (await this._bateBreakpoint()) {
         evento("stopped", { reason: "breakpoint", threadId: 1 });
         return;
       }
@@ -623,7 +659,7 @@ class Sessao {
         return;
       }
       await this.dig.cava(1);
-      if (this._bateBreakpoint()) {
+      if (await this._bateBreakpoint()) {
         evento("stopped", { reason: "breakpoint", threadId: 1 });
         return;
       }
@@ -703,6 +739,21 @@ class Sessao {
     };
   }
 
+  /** evaluate: só o nome de uma variável do quadro do topo (ver LIMITES.md). */
+  async avaliar(expressao, frameId) {
+    if (!this.dig) throw new Error("não há sessão de depuração");
+    const expr = String(expressao || "").trim();
+    if (!RE_NOME.test(expr)) {
+      throw new Error(`expressão não suportada: '${expr}' (só o nome de uma variável)`);
+    }
+    if (frameId !== undefined && frameId !== null && frameId !== 0) {
+      throw new Error("só o quadro do topo tem variáveis");
+    }
+    const v = await this.dig.ver(expr);
+    if (v === null) throw new Error(`'${expr}' não existe neste ponto`);
+    return { result: v.valor, type: v.tipo, variablesReference: 0 };
+  }
+
   threads() {
     return { threads: [{ id: 1, name: "main" }] };
   }
@@ -761,8 +812,8 @@ async function tratar(req) {
           supportsRestartRequest: false,
           supportsTerminateRequest: false,
           supportsSetVariable: false,
-          supportsEvaluate: false,
-          supportsConditionalBreakpoints: false,
+          supportsEvaluate: true,
+          supportsConditionalBreakpoints: true,
           supportTerminateDebuggee: true,
           exceptionBreakpointFilters: [],
         });
@@ -809,6 +860,10 @@ async function tratar(req) {
 
       case "variables":
         resposta(req, true, sessao.variables(args.variablesReference));
+        break;
+
+      case "evaluate":
+        resposta(req, true, await sessao.avaliar(args.expression, args.frameId));
         break;
 
       case "continue":
@@ -860,8 +915,15 @@ async function tratar(req) {
 // ------------------------------------------------------------- entrada cmd
 
 if (require.main === module) {
+  // pedidos andam em ordem (um evaluate não se mistura com um continue em
+  // curso); o disconnect passa direto, para encerrar mesmo no meio de um
+  let fila = Promise.resolve();
   lerMensagens(process.stdin, (msg) => {
-    tratar(msg);
+    if (msg.type === "request" && msg.command === "disconnect") {
+      tratar(msg);
+      return;
+    }
+    fila = fila.then(() => tratar(msg));
   });
 }
 
@@ -869,6 +931,7 @@ module.exports = {
   FossilDig,
   gravarExecucao,
   Sessao,
+  parseCondicao,
   analisarEstrato: FossilDig.analisarEstrato,
   lerMensagens,
   enviarMensagem,

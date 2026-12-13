@@ -123,7 +123,7 @@ class ClienteDap {
     if (opcoes.breakpoints) {
       this.envia("setBreakpoints", {
         source: { path: opcoes.arquivoBp || programa },
-        breakpoints: opcoes.breakpoints.map((l) => ({ line: l })),
+        breakpoints: opcoes.breakpoints.map((b) => (typeof b === "number" ? { line: b } : b)),
       });
       const sb = await this.esperar(
         (m) => m.type === "response" && m.command === "setBreakpoints"
@@ -165,6 +165,11 @@ class ClienteDap {
       saida[escopo.name] = v.body.variables;
     }
     return saida;
+  }
+
+  async avaliar(expression, frameId) {
+    this.envia("evaluate", { expression, frameId: frameId === undefined ? 0 : frameId });
+    return this.esperar((m) => m.type === "response" && m.command === "evaluate");
   }
 
   async continuar() {
@@ -236,6 +241,19 @@ test("mock: wrapper responde --version", async () => {
   });
   assert.strictEqual(r.c, 0);
   assert.ok(r.out.includes("mock"));
+});
+
+test("parseCondicao: aceita nome == literal e recusa o resto", () => {
+  const { parseCondicao } = require("./ofsdap.js");
+  assert.strictEqual(parseCondicao(undefined), null);
+  assert.strictEqual(parseCondicao("  "), null);
+  assert.deepStrictEqual(parseCondicao("n == 3"), { nome: "n", literal: "3" });
+  assert.deepStrictEqual(parseCondicao("n==-2"), { nome: "n", literal: "-2" });
+  assert.deepStrictEqual(parseCondicao("b == true"), { nome: "b", literal: "true" });
+  assert.deepStrictEqual(parseCondicao('s == "oi"'), { nome: "s", literal: '"oi"' });
+  for (const ruim of ["n + 1 == 3", "x == 2.5", "n != 3", "n < 3", "a.b == 1", "n == 3 && m == 2", 's == "a\\"b"']) {
+    assert.throws(() => parseCondicao(ruim), /condição não suportada/, ruim);
+  }
 });
 
 test("analisarEstrato: colapsa Array multilinha num valor só", () => {
@@ -503,6 +521,63 @@ test("protocolo: breakpoint além do fim do arquivo não é verificado", TEMPOS,
   assert.ok(r.body.breakpoints[0].message);
 });
 
+test("protocolo: evaluate resolve um nome do quadro do topo e recusa expressões", TEMPOS, async (t) => {
+  const c = new ClienteDap(MOCK_OFS);
+  t.after(() => c.encerrar());
+  await c.lancar(EXEMPLO, { breakpoints: [8] });
+  const parada = await c.continuar();
+  assert.strictEqual(parada.body.reason, "breakpoint");
+
+  const ok = await c.avaliar("n");
+  assert.strictEqual(ok.success, true, ok.message);
+  assert.strictEqual(ok.body.result, "3");
+  assert.strictEqual(ok.body.type, "stone");
+
+  const expr = await c.avaliar("n + 1");
+  assert.strictEqual(expr.success, false);
+  assert.match(expr.message, /expressão não suportada/);
+
+  const fora = await c.avaliar("zzz");
+  assert.strictEqual(fora.success, false);
+  assert.match(fora.message, /não existe neste ponto/);
+
+  const outroQuadro = await c.avaliar("n", 1);
+  assert.strictEqual(outroQuadro.success, false);
+});
+
+test("protocolo: breakpoint condicional para só quando nome == literal", TEMPOS, async (t) => {
+  const c = new ClienteDap(MOCK_OFS);
+  t.after(() => c.encerrar());
+  // no mock, n vale 3 na linha 8: a condição n == 4 nunca casa
+  await c.lancar(EXEMPLO, { breakpoints: [{ line: 8, condition: "n == 4" }] });
+  const fim = await c.continuar();
+  assert.strictEqual(fim.event, "terminated");
+
+  await c.lancar(EXEMPLO, { breakpoints: [{ line: 8, condition: "n == 3" }] });
+  const parada = await c.continuar();
+  assert.strictEqual(parada.event, "stopped");
+  assert.strictEqual(parada.body.reason, "breakpoint");
+  const frames = await c.stackTrace();
+  assert.strictEqual(frames[0].line, 8);
+});
+
+test("protocolo: condição fora do formato deixa o breakpoint não verificado", TEMPOS, async (t) => {
+  const c = new ClienteDap(MOCK_OFS);
+  t.after(() => c.encerrar());
+  c.envia("initialize", {});
+  await c.esperar((m) => m.type === "response" && m.command === "initialize");
+  c.envia("launch", { program: EXEMPLO, stopOnEntry: false });
+  await c.esperar((m) => m.type === "response" && m.command === "launch");
+  await c.esperar((m) => m.type === "event" && m.event === "initialized");
+  c.envia("setBreakpoints", {
+    source: { path: EXEMPLO },
+    breakpoints: [{ line: 8, condition: "n + 1 == 4" }],
+  });
+  const r = await c.esperar((m) => m.type === "response" && m.command === "setBreakpoints");
+  assert.strictEqual(r.body.breakpoints[0].verified, false);
+  assert.match(r.body.breakpoints[0].message, /condição não suportada/);
+});
+
 test("protocolo: argumentos do programa chegam à gravação", TEMPOS, async (t) => {
   const c = new ClienteDap(MOCK_OFS);
   t.after(() => c.encerrar());
@@ -606,6 +681,68 @@ test(
       saidas.includes("ola Cristal"),
       `a entrada não chegou ao programa: ${JSON.stringify(saidas).slice(0, 300)}`
     );
+  }
+);
+
+test(
+  "[ofs real] evaluate e condição n == 2 param na chamada aninhada",
+  { timeout: 60000, skip: !ofsOuPula("ofs real evaluate") ? true : false },
+  async (t) => {
+    const ofs = process.env.LAPIDA_OFS || process.env.OFSDAP_OFS || "ofs";
+    const c = new ClienteDap(ofs);
+    t.after(() => c.encerrar());
+
+    // linha 9 executa para n=3 e n=2 (chamada aninhada): a condição pega o 2
+    await c.lancar(EXEMPLO, { breakpoints: [{ line: 9, condition: "n == 2" }] });
+    const parada = await c.continuar();
+    assert.strictEqual(parada.body.reason, "breakpoint");
+    const frames = await c.stackTrace();
+    assert.strictEqual(frames[0].line, 9);
+    assert.ok(frames.length >= 2, "a chamada aninhada devia ter quadros acima");
+
+    const n = await c.avaliar("n");
+    assert.strictEqual(n.success, true, n.message);
+    assert.strictEqual(n.body.result, "2");
+    assert.strictEqual(n.body.type, "stone");
+
+    const expr = await c.avaliar("n * 2");
+    assert.strictEqual(expr.success, false);
+  }
+);
+
+test(
+  "[ofs real] condição de texto e evaluate de string",
+  { timeout: 60000, skip: !ofsOuPula("ofs real texto") ? true : false },
+  async (t) => {
+    const ofs = process.env.LAPIDA_OFS || process.env.OFSDAP_OFS || "ofs";
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ofsdap-texto-"));
+    const programa = path.join(dir, "texto.ofs");
+    fs.writeFileSync(
+      programa,
+      'attach {io};\ncore main() {\n    forge s = "oi";\n    forge n = 1;\n    echo(s);\n}\n'
+    );
+    const c = new ClienteDap(ofs);
+    t.after(() => {
+      c.encerrar();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    // a linha 4 roda depois de s receber "oi"; a condição de outro texto não para
+    await c.lancar(programa, {
+      breakpoints: [{ line: 4, condition: 's == "tchau"' }],
+      stopOnEntry: false,
+    });
+    const fim = await c.esperar((m) => m.type === "event" && m.event === "terminated", 30000);
+    assert.ok(fim);
+
+    await c.lancar(programa, {
+      breakpoints: [{ line: 4, condition: 's == "oi"' }],
+    });
+    const parada = await c.continuar();
+    assert.strictEqual(parada.body.reason, "breakpoint");
+    const s = await c.avaliar("s");
+    assert.strictEqual(s.body.result, '"oi"');
+    assert.strictEqual(s.body.type, "obsidian");
   }
 );
 

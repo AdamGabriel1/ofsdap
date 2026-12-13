@@ -42,12 +42,24 @@ foram verificados na prática contra o compilador:
 
 ## Limites do adaptador (versão atual)
 
-* **Sem `evaluate`** (avaliar expressões no console) — declarado
-  `supportsEvaluate: false`. `ver <nome>` do fossil já permite
-  inspecionar variável por nome; expor como evaluate é trabalho
-  futuro.
-* **Sem breakpoints condicionais** (`supportsConditionalBreakpoints:
-  false`) e sem pontos de inspeção.
+* **`evaluate` só resolve nome de variável.** Um nome (`n`) vira
+  `ver n` do fossil: devolve valor e tipo, só leitura (não avança
+  nem volta o replay). Expressões (`n + 1`, `a.b`, `x[0]`, chamadas)
+  são recusadas com erro: o fossil não avalia expressão arbitrária.
+  Só o quadro do topo (`frameId` 0) tem variáveis.
+* **Condição de breakpoint só `nome == literal`.** Aceita inteiro
+  (inclusive negativo), `true`/`false` e texto entre aspas sem
+  aspas nem barras dentro. Qualquer outra forma (`!=`, `<`, `&&`,
+  `n + 1 == 3`, ponto flutuante, texto com escape) deixa o
+  breakpoint não verificado, com a mensagem. A comparação é com o
+  texto que o fossil imprime: `2.50` não casa com `2.5`, e um Array
+  nunca casa. Cada passo que cai numa linha com condição custa um
+  `ver` extra no replay.
+* **`hitCondition` e `logMessage` não são suportados** (são
+  ignorados). Sem pontos de inspeção (watchpoints).
+* **Pedidos andam em fila**, um de cada vez, na ordem em que chegam.
+  Um `continue` longo atrasa os pedidos seguintes; `disconnect` é
+  a exceção e passa direto.
 * **Sem `restart`/`terminate`** como pedidos dedicados: refaça o
   launch (o adaptador derruba a sessão anterior ao receber um novo
   `launch`).

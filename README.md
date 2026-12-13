@@ -24,11 +24,12 @@ O nome do produto é **Ofsdap**; "OFS" é o nome da linguagem (ver
 |---|---|
 | `initialize` | capacidades do adaptador |
 | `launch` | grava com `ofs fossil` (num temporário, o programa fica no lugar) e sobe o replay |
-| `setBreakpoints` | breakpoints por arquivo e linha (casamento por nome-base, como o fossil) |
+| `setBreakpoints` | breakpoints por arquivo e linha (casamento por nome-base, como o fossil); condição `nome == literal` |
 | `configurationDone` | começa: para na entrada (padrão) ou corre ao primeiro breakpoint |
 | `threads` | uma thread (`main`) |
 | `stackTrace` | a pilha do `onde` do fossil, quadro a quadro — inclusive em recursão |
 | `scopes`, `variables` | locais e globais do quadro do topo (`estrato`); Array e monolith vêm como um valor só |
+| `evaluate` | só nome de variável do quadro do topo (`ver`); expressões são recusadas |
 | `continue` | corre ao próximo breakpoint ou ao fim |
 | `next` | passo por cima (a chamada inteira num passo) |
 | `stepIn` | um passo (entra na chamada) |
